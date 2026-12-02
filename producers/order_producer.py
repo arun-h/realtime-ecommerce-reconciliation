@@ -11,8 +11,8 @@ it's not production-ready. We intentionally produce:
 This is the "controlled chaos" that separates demo from real engineering proof.
 """
 
+import json
 import random
-import time
 import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Any
@@ -178,7 +178,7 @@ class OrderProducer(BaseProducer):
         )
 
         try:
-            while produced < max_events:
+            while produced < max_events and not self._stop_event.is_set():
                 event = self.generate_event()
 
                 # Use order_id as Kafka key (routes same order to same partition)
@@ -187,7 +187,7 @@ class OrderProducer(BaseProducer):
                 self.send(key=key, payload=event)
                 produced += 1
 
-                time.sleep(sleep_time)
+                self._stop_event.wait(sleep_time)
 
         except KeyboardInterrupt:
             logger.info("Producer interrupted by user")
@@ -198,11 +198,9 @@ class OrderProducer(BaseProducer):
 
 def json_log(event: str, data: dict) -> str:
     """Helper to format structured log messages."""
-    import json
     return json.dumps({"event": event, **data})
 
 
 if __name__ == "__main__":
-    import json
     producer = OrderProducer(fault_injection_rate=0.05)
     producer.run_continuous(events_per_second=2.0, max_events=3000)

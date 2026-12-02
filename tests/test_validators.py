@@ -16,7 +16,6 @@ COVERAGE:
 - Payment event validation: 4 test cases
 """
 
-import pytest
 from spark.validators import (
     _validate_order_event,
     _validate_inventory_event,

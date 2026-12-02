@@ -1,130 +1,155 @@
 """
-consumers/dlq_consumer.py — Real-time DLQ monitoring consumer
+consumers/dlq_consumer.py - Real-time DLQ monitor (read-only)
 
-ROLE IN THE ARCHITECTURE:
-This consumer reads from the Kafka dead-letter-events topic and provides
-real-time structured logging of validation failures for monitoring and alerting.
+ROLE
+Reads the Kafka `dead-letter-events` topic and logs each rejected event
+as structured JSON, plus a running summary of the most common failure
+reasons. Use it to watch validation failures live (`make dlq`).
 
-IMPORTANT — SINGLE WRITE OWNERSHIP:
-PySpark's write_dlq_to_postgres() in spark/streaming_job.py is the sole
-authoritative writer to the PostgreSQL dead_letter_events table. This consumer
-deliberately does NOT write to PostgreSQL — doing so would cause duplicate
-inserts since every DLQ event is already written by Spark before being
-published to Kafka. This consumer's role is observability only.
+SINGLE WRITE OWNERSHIP
+This consumer does NOT touch PostgreSQL. The Spark job
+(spark/sinks.py: write_dlq_to_postgres) is the only writer of the
+`dead_letter_events` table. It writes the full record to PostgreSQL first,
+then publishes a small summary to this Kafka topic on a best-effort basis.
+Writing to PostgreSQL from here as well would create duplicate rows.
+
+MESSAGE SHAPE (published by spark/sinks.py: _publish_dlq_to_kafka)
+    {"source_topic": "...", "failure_reason": "...", "batch_id": 12}
 """
 
 import json
 import logging
 import os
 import signal
-import sys
-from datetime import datetime, timezone
+import threading
+from collections import Counter
 
-from confluent_kafka import Consumer, KafkaError, KafkaException
+from confluent_kafka import Consumer, KafkaError
 from dotenv import load_dotenv
 
 load_dotenv()
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
-    format="%(asctime)s %(levelname)s %(name)s %(message)s"
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
 logger = logging.getLogger("dlq_consumer")
 
-def run_dlq_consumer():
-    """
-    Main consumer loop. Reads from dead-letter-events topic continuously.
+DLQ_TOPIC = "dead-letter-events"
+GROUP_ID = "dlq-monitor-group"
 
-    CONSUMER CONFIG:
-    - group.id: Consumer group name. Multiple consumers with the same group
-      share the work (each partition goes to one consumer in the group).
-      Since we only have one DLQ consumer, this just tracks our offset.
-    - auto.offset.reset=earliest: On first start (no committed offset),
-      read from the beginning of the topic. This means we never miss
-      DLQ events that happened before this consumer started.
-    - enable.auto.commit=False: We commit offsets MANUALLY after writing
-      to Postgres. WHY? If auto-commit fires before the Postgres write
-      succeeds, a crash between commit and write = lost DLQ event.
-      Manual commit = at-least-once delivery to Postgres.
+
+def parse_dlq_message(raw):
     """
-    consumer_config = {
-        "bootstrap.servers": os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
-        "group.id": "dlq-consumer-group",
-        "auto.offset.reset": "earliest",
-        "enable.auto.commit": False,
+    Turn one raw Kafka message value into a small summary dict.
+
+    Never raises: a bad message becomes a summary with a descriptive
+    failure_reason, so one malformed DLQ message cannot stop the monitor.
+    """
+    unknown = {"source_topic": "unknown", "batch_id": None}
+
+    if not raw:
+        return {**unknown, "failure_reason": "EMPTY_MESSAGE"}
+
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {**unknown, "failure_reason": "INVALID_JSON"}
+
+    if not isinstance(data, dict):
+        return {**unknown, "failure_reason": "INVALID_PAYLOAD_SHAPE"}
+
+    return {
+        "source_topic": data.get("source_topic", "unknown"),
+        "failure_reason": data.get("failure_reason", "UNKNOWN"),
+        "batch_id": data.get("batch_id"),
     }
 
-    consumer = Consumer(consumer_config)
-    consumer.subscribe(["dead-letter-events"])
 
-    pg_conn = get_postgres_connection()
+def _top_reasons(counts, limit=5):
+    return [
+        {"source_topic": topic, "failure_reason": reason, "count": n}
+        for (topic, reason), n in counts.most_common(limit)
+    ]
 
-    # Graceful shutdown on Ctrl+C or SIGTERM
-    running = True
+
+def consume(consumer, stop, summary_every=10):
+    """
+    Poll `consumer` until `stop` (a threading.Event) is set.
+    Returns a Counter keyed by (source_topic, failure_reason).
+    """
+    counts = Counter()
+    processed = 0
+    errors = 0
+
+    while not stop.is_set():
+        msg = consumer.poll(timeout=1.0)
+        if msg is None:
+            continue
+
+        if msg.error():
+            if msg.error().code() == KafkaError._PARTITION_EOF:
+                continue  # caught up with the partition, not a failure
+            logger.error(json.dumps({
+                "event": "dlq_consumer_error",
+                "error": str(msg.error()),
+            }))
+            errors += 1
+            continue
+
+        summary = parse_dlq_message(msg.value())
+        counts[(summary["source_topic"], summary["failure_reason"])] += 1
+        processed += 1
+
+        logger.info(json.dumps({"event": "dlq_event_received", **summary}))
+
+        if processed % summary_every == 0:
+            logger.info(json.dumps({
+                "event": "dlq_summary",
+                "processed": processed,
+                "errors": errors,
+                "top_reasons": _top_reasons(counts),
+            }))
+
+    logger.info(json.dumps({
+        "event": "dlq_consumer_stopped",
+        "processed": processed,
+        "errors": errors,
+        "top_reasons": _top_reasons(counts),
+    }))
+    return counts
+
+
+def run_dlq_consumer():
+    consumer = Consumer({
+        "bootstrap.servers": os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
+        "group.id": GROUP_ID,
+        # Monitoring only: show new failures, do not replay topic history.
+        "auto.offset.reset": "latest",
+        "enable.auto.commit": True,
+    })
+    consumer.subscribe([DLQ_TOPIC])
+
+    stop = threading.Event()
+
     def handle_shutdown(signum, frame):
-        nonlocal running
-        logger.info("Shutdown signal received, finishing current batch...")
-        running = False
+        logger.info("Shutdown signal received, stopping...")
+        stop.set()
 
     signal.signal(signal.SIGINT, handle_shutdown)
     signal.signal(signal.SIGTERM, handle_shutdown)
 
     logger.info(json.dumps({
         "event": "dlq_consumer_started",
-        "topic": "dead-letter-events",
-        "group_id": "dlq-consumer-group",
+        "topic": DLQ_TOPIC,
+        "group_id": GROUP_ID,
+        "mode": "monitor-only (no database writes)",
     }))
 
-    processed = 0
-    errors = 0
-
     try:
-        while running:
-            # poll(timeout=1.0): Wait up to 1 second for a message.
-            # Returns None if no message arrived in that window.
-            msg = consumer.poll(timeout=1.0)
-
-            if msg is None:
-                continue  # No message, loop again
-
-            if msg.error():
-                if msg.error().code() == KafkaError._PARTITION_EOF:
-                    # Reached end of partition — not an error, just caught up
-                    logger.debug(f"Reached end of partition: {msg.partition()}")
-                else:
-                    logger.error(f"Consumer error: {msg.error()}")
-                    errors += 1
-                continue
-
-            # Decode the message
-            raw_payload = msg.value().decode("utf-8") if msg.value() else ""
-
-            # Try to extract failure reason from the payload
-            # The Spark job writes structured JSON with a "failure_reason" field
-            try:
-                payload_dict = json.loads(raw_payload)
-                failure_reason = payload_dict.get("failure_reason", "UNKNOWN")
-                source_topic = payload_dict.get("source_topic", msg.topic())
-            except json.JSONDecodeError:
-                failure_reason = "INVALID_JSON"
-                source_topic = msg.topic()
-
-            logger.info(json.dumps({
-                    "event": "dlq_event_received",
-                    "source_topic": payload.get("source_topic", "unknown"),
-                    "failure_reason": payload.get("failure_reason", "unknown"),
-                    "batch_id": payload.get("batch_id"),
-                    "note": "PostgreSQL write handled by Spark — this consumer is monitoring only"
-                }))
-
+        consume(consumer, stop)
     finally:
         consumer.close()
-        pg_conn.close()
-        logger.info(json.dumps({
-            "event": "dlq_consumer_stopped",
-            "total_processed": processed,
-            "total_errors": errors,
-        }))
 
 
 if __name__ == "__main__":

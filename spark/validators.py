@@ -22,12 +22,11 @@ SQL expression (stays in JVM, no serialisation cost).
 This tradeoff is explicit and documented. It is not an oversight.
 """
 
-import json
 import logging
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 
-from pyspark.sql.functions import udf, col, lit, current_timestamp
+from pyspark.sql.functions import udf
 from pyspark.sql.types import StructType, StructField, StringType, BooleanType
 
 logger = logging.getLogger(__name__)

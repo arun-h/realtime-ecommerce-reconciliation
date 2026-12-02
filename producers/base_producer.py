@@ -13,7 +13,8 @@ This is the DRY principle: Don't Repeat Yourself.
 import json
 import logging
 import os
-import time
+import signal
+import threading
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from typing import Any
@@ -48,6 +49,22 @@ class BaseProducer(ABC):
         self.producer = self._create_producer()
         self._messages_sent = 0
         self._messages_failed = 0
+        self._stop_event = threading.Event()
+        self._register_signal_handlers()
+
+    def _register_signal_handlers(self) -> None:
+        """Register SIGTERM/SIGINT handlers when running on the main thread."""
+        if threading.current_thread() is not threading.main_thread():
+            return
+
+        def _handle_shutdown(signum, _frame):
+            logger.info(f"Shutdown signal {signum} received for topic={self.topic}")
+            self._stop_event.set()
+
+        signal.signal(signal.SIGTERM, _handle_shutdown)
+        # Only install SIGINT handler if not ignored by non-interactive shell backgrounding
+        if signal.getsignal(signal.SIGINT) != signal.SIG_IGN:
+            signal.signal(signal.SIGINT, _handle_shutdown)
 
     def _create_producer(self) -> Producer:
         """

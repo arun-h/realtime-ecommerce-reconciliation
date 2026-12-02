@@ -32,7 +32,6 @@ micro-batch with a static DataFrame. This gives us:
 import json
 import logging
 import os
-import time
 from datetime import datetime, timezone
 
 import psycopg2
@@ -40,10 +39,7 @@ import psycopg2.extras
 from dotenv import load_dotenv
 from confluent_kafka import Producer as KafkaProducer
 from pyspark.sql import DataFrame
-from pyspark.sql.functions import (
-    col, year, month, dayofmonth, hour,
-    to_json, struct, lit
-)
+from pyspark.sql.functions import col, year, month, dayofmonth, hour
 
 load_dotenv()
 logger = logging.getLogger(__name__)

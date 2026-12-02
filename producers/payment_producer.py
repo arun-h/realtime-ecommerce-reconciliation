@@ -16,7 +16,6 @@ orders (5%) and inventory (3%) — to reflect this real-world pattern.
 
 import json
 import random
-import time
 import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Any
@@ -180,7 +179,7 @@ class PaymentProducer(BaseProducer):
         }))
 
         try:
-            while produced < max_events:
+            while produced < max_events and not self._stop_event.is_set():
                 # Decide: send a duplicate or a fresh event?
                 is_duplicate = (
                     random.random() < self._duplicate_rate
@@ -195,7 +194,7 @@ class PaymentProducer(BaseProducer):
                     duplicates_sent += 1
 
                 produced += 1
-                time.sleep(sleep_time)
+                self._stop_event.wait(sleep_time)
 
         except KeyboardInterrupt:
             logger.info("Payment producer interrupted")

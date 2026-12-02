@@ -21,7 +21,6 @@ This is the schema reconciliation problem our pipeline is built to solve.
 import json
 import os
 import random
-import time
 import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Any
@@ -232,13 +231,13 @@ class InventoryProducer(BaseProducer):
         }))
 
         try:
-            while produced < max_events:
+            while produced < max_events and not self._stop_event.is_set():
                 recent_order_id = self.get_recent_order_id()
                 event = self.generate_event(order_id=recent_order_id)
                 key = event.get("inventory_id", "unknown")
                 self.send(key=key, payload=event)
                 produced += 1
-                time.sleep(sleep_time)
+                self._stop_event.wait(sleep_time)
         except KeyboardInterrupt:
             logger.info("Inventory producer interrupted")
         finally:

@@ -24,7 +24,7 @@ Do not "fix" the field names here — the divergence is intentional.
 from pyspark.sql.types import (
     StructType, StructField,
     StringType, DoubleType, IntegerType,
-    BooleanType, ArrayType, MapType
+    ArrayType
 )
 
 # ── ORDER EVENTS SCHEMA ────────────────────────────────────────

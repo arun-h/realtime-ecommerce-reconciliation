@@ -28,12 +28,11 @@ import json
 import logging
 import os
 import time
-from datetime import datetime, timezone
 
 import psycopg2
 import psycopg2.extras
 from pyspark.sql import SparkSession, DataFrame
-from pyspark.sql.functions import col, from_json, lit, to_timestamp
+from pyspark.sql.functions import col, from_json, lit
 from dotenv import load_dotenv
 
 from spark.schemas import ORDER_SCHEMA, INVENTORY_SCHEMA, PAYMENT_SCHEMA
@@ -42,16 +41,9 @@ from spark.validators import (
     validate_inventory_udf,
     validate_payment_udf,
 )
-from spark.normaliser import (
-    normalise_order_stream,
-    normalise_inventory_stream,
-    normalise_payment_stream,
-    apply_watermark,
-)
 from spark.sinks import (
     write_dlq_to_postgres,
     write_pipeline_metrics,
-    write_raw_events_to_minio,
     get_postgres_connection,
 )
 

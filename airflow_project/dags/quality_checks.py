@@ -14,12 +14,11 @@ Spark streaming job is running. Airflow provides:
 - Execution history and failure alerting
 - Clear separation of batch orchestration from streaming logic
 
-CHECKS PERFORMED:
-1. Raw table row counts — are events still flowing?
-2. Null rate on critical fields — is data quality degrading?
+CHECKS PERFORMED (4 tasks, 5 families of checks):
+1. Row counts + reconciliation rate — are events flowing? what % reconciled?
+2. Null rates on critical fields — is data quality degrading?
 3. DLQ growth rate — is failure rate increasing?
-4. Reconciliation rate — what % of orders are being reconciled?
-5. Pipeline metrics check — are batches completing on time?
+4. Pipeline metrics — are batches completing on time?
 """
 
 import logging

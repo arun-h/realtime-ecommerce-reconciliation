@@ -11,3 +11,14 @@ airflow_project/dags/__pycache__/
 airflow_project/airflow.cfg
 logs/
 project knowledge.md
+audit_v2/
+audit_v3/
+audit_v4/
+findings.md
+project_knowledge_v2.md
+project_knowledge_v4.md
+latest_run_metrics.txt
+AGENTS.md
+.coverage
+.vscode/
+oldREADME.md

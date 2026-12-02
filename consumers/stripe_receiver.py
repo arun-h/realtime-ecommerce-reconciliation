@@ -20,7 +20,6 @@ NORMALISATION PROBLEMS WE SOLVE HERE:
 import json
 import logging
 import os
-import time
 import random
 import string
 from datetime import datetime, timezone
@@ -28,7 +27,7 @@ from datetime import datetime, timezone
 import psycopg2
 import stripe
 import uvicorn
-from confluent_kafka import Producer, KafkaException
+from confluent_kafka import Producer
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse

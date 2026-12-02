@@ -191,10 +191,10 @@ demo-status:
 # ── TESTING ────────────────────────────────────────────────────
 
 test:
-	PYTHONPATH=. pytest tests/ -v
+	PYTHONPATH=. ./ecomvenv/bin/pytest tests/ -v
 
 test-fast:
-	PYTHONPATH=. pytest tests/ -v -x  # Stop on first failure
+	PYTHONPATH=. ./ecomvenv/bin/pytest tests/ -v -x  # Stop on first failure
 
 # ── DATABASE ───────────────────────────────────────────────────
 
