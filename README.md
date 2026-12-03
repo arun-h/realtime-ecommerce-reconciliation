@@ -1,6 +1,6 @@
 # realtime-ecommerce-reconciliation
 
-Real-time reconciliation of **orders, payments (real Stripe webhooks) and inventory events**.
+Streaming reconciliation of **orders, payments (real Stripe webhooks) and inventory events**.
 For every order, the pipeline records whether a payment and an inventory reservation
 arrived within a 60-second SLA window, and routes malformed events to a dead-letter store.
 
@@ -28,19 +28,23 @@ one order can disagree. This project handles these cases:
 ![Core architecture](docs/architecture.png)
 
 ```
-Order producer ──────────► order-events ──────┐
-Inventory producer ──────► inventory-events ──┤
-Stripe ─► FastAPI receiver ─► stripe-raw-events (immutable)
-                          └─► payment-events ─┤
-                                              ▼
-                    PySpark foreachBatch job (one multi-topic subscription)
-                      1. parse JSON with explicit schemas
-                      2. reject null-key events          ─► dead_letter_events
-                      3. reject rule violations (UDFs)   ─► dead_letter_events
-                      4. write raw events                ─► raw_*_events
-                      5. SQL LEFT JOIN, 60 s window      ─► reconciled_order_events
-                                              │
-                          Airflow (daily) ◄───┘  quality checks + SLA / DLQ summaries
+Order producer ─────────────► order-events ──────┐
+Inventory producer ─────────► inventory-events ──┼─► PySpark foreachBatch
+                                                 │     (1 subscription, 30 s trigger, MinIO checkpoints)
+Stripe ─► FastAPI receiver ─┬─► payment-events ──┘   │
+                            └─► stripe-raw-events    ├─ 1. parse JSON (explicit schemas)
+                                  (append-only)      ├─ 2. null-key reject ─┐
+                                                     ├─ 3. UDF rule reject ─┴─► PostgreSQL dead_letter_events
+                                                     │                          + Kafka dead-letter-events
+                                                     │                              ─► dlq_consumer
+                                                     ├─ 4. write raw events  ─► PostgreSQL raw_*_events
+                                                     └─ 5. SQL LEFT JOIN     ─► PostgreSQL reconciled_order_events
+                                                           (60 s window)          + pipeline_metrics
+                                                                                       │
+                                                                                       ▼
+                                                                         Airflow (daily) reads PostgreSQL
+                                                                         ─► quality_check_results,
+                                                                            hourly_sla_summary, dlq_daily_summary
 ```
 
 ### Event flow
@@ -65,8 +69,8 @@ the join moved into PostgreSQL. Trade-off: it is not a "true" streaming join, bu
 idempotent, tolerates arrival gaps between related events, and the query can be run and
 debugged on its own. Full story: [`docs/INCIDENTS.md`](docs/INCIDENTS.md).
 
-**Raw Stripe events are stored before any transformation.** `stripe-raw-events` is never
-modified, so a normalisation bug can be fixed and replayed from source.
+**Raw Stripe events are stored before any transformation.** `stripe-raw-events` is
+append-only, so the original payload is preserved for replay.
 
 **Idempotent writes.** Every table has a composite key on business fields; raw tables use
 `ON CONFLICT DO NOTHING`, the reconciled table uses `ON CONFLICT DO UPDATE`. Kafka replays
@@ -104,7 +108,7 @@ inventory at `1.5/s`, and `60` Stripe CLI test triggers):
 | Full micro-batch wall time | avg `38.2 s`, min `17.5 s`, max `48.9 s` (`31` batches) | `logs/spark.log` (`batch_completed` lines) |
 | Webhook-to-DB ingestion lag | `55.18 s` P50, `77.72 s` P95, `80.15 s` P99 (`n = 120`) | `raw_payment_events` (`ingested_at - event_timestamp`) |
 | Events rejected to DLQ | `144` across `8` failure categories (`145` received by `make dlq`, `0` errors) | `dead_letter_events` / `consumers/dlq_consumer.py` |
-| Replay deduplication | Replayed duplicate order (`ORD-DUPE-TEST`) stored once (`count = 1`) | `raw_order_events` `ON CONFLICT DO NOTHING` |
+| Duplicate handling | Duplicate order sent twice (`ORD-DUPE-TEST`) stored once (`count = 1`) | `raw_order_events` `ON CONFLICT DO NOTHING` |
 
 Notes:
 - The SQL step is fast; the rest of each micro-batch is Spark-side work (several actions
